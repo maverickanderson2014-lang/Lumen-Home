@@ -110,7 +110,7 @@ svg { display: block; }
 #wall {
   position: fixed;
   inset: -40px;
-  background: #111;
+  background-color: #111;
   background-size: cover;
   background-position: center;
   transition: transform .7s var(--ease-s), filter .45s ease;
@@ -356,7 +356,7 @@ body:not(.dark) .fico { background: rgba(255, 255, 255, .3); }
   border-radius: 22%;
   background: #fff;
 }
-.fico .gen { font-size: 6px; }
+.fico .gen, .lib-mini .gen { font-size: 0; }
 .merge .ico { transform: scale(1.18); }
 .merge .fico { transform: scale(1.18); }
 
@@ -433,6 +433,7 @@ body:not(.dark) #dock { background: rgba(255, 255, 255, .26); }
   backdrop-filter: var(--blur);
 }
 #pill svg { fill: #fff; }
+#pill .srch { display: flex; align-items: center; gap: 5px; }
 #pill .dots { display: none; gap: 8px; align-items: center; }
 #pill .dot { width: 7px; height: 7px; border-radius: 50%; background: rgba(255, 255, 255, .42); transition: background .2s; }
 #pill .dot.on { background: #fff; }
@@ -447,7 +448,7 @@ body:not(.dark) #dock { background: rgba(255, 255, 255, .26); }
   position: absolute;
   left: 0;
   right: 0;
-  top: calc(var(--sbH) + 2px);
+  top: max(4px, calc(var(--stH) * .5 - 15px));
   display: flex;
   justify-content: space-between;
   padding: 0 16px;
@@ -458,6 +459,7 @@ body:not(.dark) #dock { background: rgba(255, 255, 255, .26); }
   transition: opacity .25s, transform .4s var(--ease);
 }
 .edit #editBar { opacity: 1; pointer-events: auto; transform: none; }
+.edit #status { opacity: 0; }
 .ebtn {
   height: 30px;
   padding: 0 14px;
@@ -937,7 +939,7 @@ body.solid .ccm { background: rgba(50,50,54,.95); }
 .lk-c small { font-size: 10px; font-weight: 600; opacity: .8; }
 .lk-c svg { fill: #fff; }
 .lk-c.wide { border-radius: 20px; align-items: flex-start; }
-.nlist { position: absolute; left: 0; right: 0; bottom: calc(var(--B) + 110px); max-height: 46vh; overflow-y: auto; padding: 0 10px; touch-action: pan-y; scrollbar-width: none; }
+.nlist { -webkit-mask-image: linear-gradient(to bottom, #000 92%, transparent); mask-image: linear-gradient(to bottom, #000 92%, transparent); padding-bottom: 20px; position: absolute; left: 0; right: 0; bottom: calc(var(--B) + 110px); max-height: 46vh; overflow-y: auto; padding: 0 10px; touch-action: pan-y; scrollbar-width: none; }
 .nlist::-webkit-scrollbar { display: none; }
 .ncard {
   position: relative;
@@ -982,7 +984,7 @@ body.solid.dark .ncard { background: rgba(36,36,40,.97); }
 .media-lk .ctl { display: flex; justify-content: space-around; margin-top: 12px; }
 .media-lk svg { fill: #fff; }
 
-#lock { position: fixed; inset: 0; z-index: 2; display: none; touch-action: none; }
+#lock { position: fixed; inset: 0; z-index: 2; display: none; touch-action: none; color: #fff; overflow: hidden; }
 body.lockmode #lock { display: block; }
 body.lockmode #home { display: none; }
 

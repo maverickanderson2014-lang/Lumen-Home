@@ -448,10 +448,9 @@ function render() {
   }
   // enable transitions after first placement
   requestAnimationFrame(() => { for (const e of S.els.values()) if (!e.classList.contains('dragging')) e.classList.remove('nt'); });
-  renderToday();
-  renderLibrary();
+  if (!S.drag) { renderToday(); renderLibrary(); }
   renderDots();
-  setTrack(-S.cur * W, true);
+  if (!S.drag || !S.pageAnim) setTrack(-S.cur * W, true);
 }
 
 function setTrack(x, instant) {
@@ -466,7 +465,8 @@ function setTrack(x, instant) {
   hide = clamp(hide, 0, 1);
   dockEl.style.transition = instant ? 'none' : '';
   dockEl.style.transform = hide ? `translateY(${hide * 140}%)` : '';
-  pill.style.opacity = String(1 - clamp(hide * 1.4, 0, 1) * (pos > last - 1 ? 1 : 0));
+  pill.style.opacity = String(1 - clamp(hide * 1.6, 0, 1));
+  pill.style.pointerEvents = hide > 0.5 ? 'none' : '';
 }
 
 function renderDots() {
@@ -477,7 +477,7 @@ function renderDots() {
     h += `<div class="${cls}${i === S.cur ? ' on' : ''}">${i === 0 ? ic('search', 10, 'style="fill:currentColor;opacity:.6"') : ''}</div>`;
   }
   h += '</div>';
-  pill.innerHTML = h + `<div class="srch" style="display:flex;align-items:center;gap:5px">${ic('search', 14)}<span>Search</span></div>`;
+  pill.innerHTML = h + `<div class="srch">${ic('search', 14)}<span>Search</span></div>`;
 }
 function showDots(on) {
   clearTimeout(S.dotT);
@@ -943,6 +943,7 @@ home.addEventListener('pointerdown', e => {
   G.lp = false;
   G.onMinus = !!(e.target.closest && e.target.closest('.minus'));
   G.startX = S.trackX;
+  try { home.setPointerCapture(e.pointerId); } catch (err) {}
   if (S.pageAnim) { S.pageAnim.stop = true; S.pageAnim = null; }
   const pressable = e.target.closest && (e.target.closest('.it .ico, .it .wdg, .sugg .app, .lib-box .ico, .lib-mini, .wdg, .tsearch, .lib-search, #pill'));
   G.pressable = pressable;
@@ -978,7 +979,7 @@ home.addEventListener('pointermove', e => {
     } else if (S.edit && G.itEl && !G.onMinus) {
       startDrag(G.itEl, e.clientX, e.clientY);
       G.mode = 'drag';
-    } else if (G.y0 < GEO.sbH + 12 && dy > 0 && !S.edit) {
+    } else if (G.y0 < GEO.sbH + 36 && dy > 0 && !S.edit) {
       G.mode = G.x0 > GEO.W * 0.55 ? 'cc' : 'nc';
       G.mode === 'cc' ? openCC(0) : openNC(0);
     } else if (Math.abs(dx) > Math.abs(dy) * 1.1) {
@@ -1046,7 +1047,8 @@ function handleTap(t) {
     const itEl = itemFromTarget(t);
     if (m && itEl) { askRemove(itEl._it); return; }
     if (itEl && itEl._it.t === 'f') { openFolder(itEl); return; }
-    if (t.closest('.ebtn')) return;
+    const ea = t.closest('[data-act]');
+    if (ea) { doAct(ea.dataset.act); return; }
     if (!itEl) exitEdit();
     return;
   }
@@ -1097,10 +1099,6 @@ function exitEdit() {
   render();
 }
 $('#editBar').innerHTML = `<button class="ebtn" data-act="editmenu">Edit</button><button class="ebtn" data-act="done">Done</button>`;
-$('#editBar').addEventListener('pointerup', e => {
-  const b = e.target.closest('[data-act]');
-  if (b && S.edit) { e.stopPropagation(); doAct(b.dataset.act); }
-});
 function openEditMenu() {
   menuSheet([
     { label: 'Add Widget', icon: 'plus', fn: openWidgetGallery },
@@ -1177,7 +1175,6 @@ function moveDrag(x, y) {
       const cur = findLoc(it);
       removeAt(cur);
       L.pages[target - 1].push(it);
-      S.cur = target;
       render();
       goPage(target);
       haptic();
@@ -1548,7 +1545,7 @@ function matchApps(q) {
 }
 function openSpot(o) {
   if (S.spot) return;
-  const node = el('div', 'spot', `<div class="spot-top"><div class="spot-field">${ic('search', 18)}<input type="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${o.lib ? 'App Library' : 'Search'}" enterkeyhint="go"></div><button class="spot-cancel">Cancel</button></div><div class="spot-res"></div>`);
+  const node = el('div', 'spot', `<div class="spot-top"><div class="spot-field">${ic('search', 18)}<input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${o.lib ? 'App Library' : 'Search'}" enterkeyhint="go"></div><button class="spot-cancel">Cancel</button></div><div class="spot-res"></div>`);
   const layer = openLayer(node, { manual: true, close: instant => closeSpot(instant) });
   const sp = S.spot = { layer, node, o, p: 0, input: node.querySelector('input'), top: node.querySelector('.spot-top'), res: node.querySelector('.spot-res'), shade: layer.querySelector('.shade') };
   sp.input.addEventListener('input', () => renderSpot());
@@ -1684,8 +1681,8 @@ function ccHTML() {
     </div>
     <div class="ccm rot ${s.rotationLocked ? 'on-w' : ''}" data-cc="rot">${ic('rot', 30)}</div>
     <div class="ccm moon ${s.dnd ? 'on-w' : ''}" data-cc="dnd">${ic('moon', 28)}</div>
-    <div class="ccm h2" style="grid-column:3;grid-row:3 / span 2"><div class="slider" data-sl="bright"><div class="fill" style="height:${Math.round((s.brightness != null ? s.brightness : .5) * 100)}%"></div><div class="sicon">${ic('sun', 26)}</div></div></div>
-    <div class="ccm h2" style="grid-column:4;grid-row:3 / span 2"><div class="slider" data-sl="vol"><div class="fill" style="height:${Math.round((s.volume != null ? s.volume : .5) * 100)}%"></div><div class="sicon">${ic('speaker', 26)}</div></div></div>
+    <div class="ccm h2" style="grid-column:3;grid-row:3 / span 2"><div class="slider ${(s.brightness != null ? s.brightness : .5) > .18 ? 'lit' : ''}" data-sl="bright"><div class="fill" style="height:${Math.round((s.brightness != null ? s.brightness : .5) * 100)}%"></div><div class="sicon">${ic('sun', 26)}</div></div></div>
+    <div class="ccm h2" style="grid-column:4;grid-row:3 / span 2"><div class="slider ${(s.volume != null ? s.volume : .5) > .18 ? 'lit' : ''}" data-sl="vol"><div class="fill" style="height:${Math.round((s.volume != null ? s.volume : .5) * 100)}%"></div><div class="sicon">${ic('speaker', 26)}</div></div></div>
     <div class="ccm w2 ccwide" style="grid-column:1 / span 2;grid-row:4" data-cc="lumen"><div class="ci">${ic('gear', 20)}</div><span>Lumen Settings</span></div>
     <div class="ccm torch ${s.torch ? 'on-w' : ''}" data-cc="torch">${ic('torch', 28)}</div>
     <div class="ccm" data-cc="timer">${ic('timer', 28)}</div>
@@ -1875,7 +1872,7 @@ function complicationsHTML() {
   return out.join('');
 }
 function listHTML(lockMode) {
-  const list = S.notifs.filter(n => !n.media);
+  const list = S.notifs.filter(n => !n.media && !n.ongoing);
   if (!N || S.status.notifAccess !== false) {
     if (!list.length) return mediaLockHTML() + (lockMode ? '' : '<div class="nc-empty">No Older Notifications</div>');
     return mediaLockHTML() + (lockMode ? '' : `<div class="nc-hd"><span>Notifications</span><div class="nc-x" data-clearall="1">${ic('x', 16)}</div></div>`) + list.map(n => notifCard(n, lockMode)).join('');
@@ -2122,7 +2119,7 @@ function openSettings(section) {
       if (r === 'overlay') toast('Turn on "Display over other apps" for Lumen, then come back and turn this on');
       setTimeout(() => { loadStatus(); sh.refresh(); }, 400);
     } });
-    row(G2.g, { icon: 'eye', color: '#8e8e93', label: 'Show message text on lock screen', toggle: !!S.settings.lockPreviews, onChange: v => setS('lockPreviews', v) });
+    row(G2.g, { icon: 'eye', color: '#8e8e93', label: 'Show previews on lock screen', toggle: !!S.settings.lockPreviews, onChange: v => setS('lockPreviews', v) });
     bd.appendChild(G2.wrap);
 
     // wallpaper
@@ -2338,7 +2335,7 @@ function init() {
   computeGeo();
   applyWallpaper();
   if (S.mode === 'lock') {
-    loadNotifs(); loadMedia(); nextEvents();
+    loadApps(); loadNotifs(); loadMedia(); nextEvents();
     renderLock();
   } else {
     loadApps();
