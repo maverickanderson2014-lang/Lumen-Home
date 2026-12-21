@@ -1409,3 +1409,952 @@ function openItemMenu(itEl) {
     clone.style.transform = 'scale(1.08)';
   }));
 }
+
+// ---------------------------------------------------------------- folders & app groups
+function openFolder(itEl, rename) {
+  if (!itEl || !itEl._it) return;
+  const f = itEl._it;
+  openGroup({ title: f.name, ids: f.items, from: (itEl.querySelector('.ico') || itEl).getBoundingClientRect(), folder: f, rename: !!rename });
+}
+function openList(title, apps) {
+  openGroup({ title, ids: apps.map(a => a.id), from: { left: GEO.W / 2 - 30, top: GEO.H / 2 - 30, width: 60, height: 60 } });
+}
+function openGroup(o) {
+  const node = el('div');
+  node.style.cssText = 'position:absolute;inset:0';
+  const title = el('input', 'folder-title');
+  title.value = o.title;
+  title.readOnly = !(o.folder && (S.edit || o.rename));
+  title.spellcheck = false;
+  const card = el('div', 'folder-card');
+  const grid = el('div', 'folder-grid');
+  const fill = () => {
+    grid.innerHTML = o.ids.map(id => {
+      const a = S.byId[id];
+      if (!a) return '';
+      const b = S.badges[a.pkg] || 0;
+      return `<div class="app" data-fapp="${esc(id)}"><div class="ico">${o.folder && S.edit ? '<div class="minus" style="display:flex"></div>' : ''}${b && !S.edit ? `<div class="badge">${b}</div>` : ''}${iconInner(a)}</div><div class="lbl">${esc(a.label)}</div></div>`;
+    }).join('');
+  };
+  fill();
+  card.appendChild(grid);
+  node.appendChild(card);
+  node.appendChild(title);
+  if (S.edit) node.classList.add('edit');
+  let closing = false;
+  const layer = openLayer(node, { manual: true, close: instant => close(instant), outMs: 420 });
+  // geometry: grow out of the icon
+  card.style.transition = 'none';
+  card.style.transform = 'translate(-50%,-50%)';
+  const cr = card.getBoundingClientRect();
+  const fr = o.from;
+  const dx = (fr.left + fr.width / 2) - (cr.left + cr.width / 2);
+  const dy = (fr.top + fr.height / 2) - (cr.top + cr.height / 2);
+  const sc = fr.width / cr.width;
+  const startT = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(${sc})`;
+  card.style.transform = startT;
+  card.style.opacity = '0.4';
+  title.style.top = (cr.top - 62) + 'px';
+  title.style.opacity = '0';
+  void card.offsetWidth;
+  card.style.transition = '';
+  requestAnimationFrame(() => {
+    layer.classList.add('on');
+    card.style.transform = 'translate(-50%,-50%)';
+    card.style.opacity = '1';
+    title.style.opacity = '1';
+    if (o.rename) { title.focus(); title.select(); nat('showKeyboard'); title.classList.add('editing'); }
+  });
+  function commitName() {
+    if (o.folder && title.value.trim()) { o.folder.name = title.value.trim().slice(0, 30); saveLayout(); render(); }
+  }
+  function close(instant) {
+    if (closing) return;
+    closing = true;
+    commitName();
+    title.blur();
+    nat('hideKeyboard');
+    card.style.transform = startT;
+    card.style.opacity = '0';
+    title.style.opacity = '0';
+    closeLayer(layer, instant);
+  }
+  title.addEventListener('focus', () => { if (!title.readOnly) title.classList.add('editing'); });
+  title.addEventListener('blur', () => { title.classList.remove('editing'); commitName(); });
+  title.addEventListener('keydown', e => { if (e.key === 'Enter') { title.blur(); nat('hideKeyboard'); } });
+  title.addEventListener('click', () => { if (o.folder && S.edit) { title.readOnly = false; title.focus(); nat('showKeyboard'); } });
+  layer.querySelector('.shade').addEventListener('click', () => close());
+  node.addEventListener('click', e => {
+    if (e.target === node) { close(); return; }
+    const m = e.target.closest('.minus');
+    const appEl = e.target.closest('[data-fapp]');
+    if (!appEl) return;
+    const id = appEl.dataset.fapp;
+    if (m && o.folder) {
+      o.folder.items = o.folder.items.filter(x => x !== id);
+      o.ids = o.folder.items;
+      const p = clamp(S.cur - 1, 0, S.layout.pages.length - 1);
+      S.layout.pages[p].push({ t: 'a', id });
+      normalize(); saveLayout(); render();
+      if (!o.folder.items.length || o.folder.items.length === 1) close(); else fill();
+      return;
+    }
+    if (!S.edit) { launchApp(S.byId[id], appEl); setTimeout(() => close(true), 250); }
+  });
+  // press feedback
+  node.addEventListener('pointerdown', e => { const a = e.target.closest('[data-fapp] .ico'); if (a && !S.edit) a.classList.add('pressed'); });
+  node.addEventListener('pointerup', () => setTimeout(clearPress, 80));
+  node.addEventListener('pointercancel', clearPress);
+}
+
+// ---------------------------------------------------------------- spotlight search
+const SYS_SHORTCUTS = [
+  { k: ['wifi', 'wi-fi', 'internet', 'network'], label: 'Wi-Fi', sub: 'Settings', icon: 'wifi', color: '#0a84ff', fn: () => nat('panel', 'wifi') },
+  { k: ['bluetooth', 'headphones', 'earbuds'], label: 'Bluetooth', sub: 'Settings', icon: 'bt', color: '#0a84ff', fn: () => nat('panel', 'bt') },
+  { k: ['battery', 'charge', 'power'], label: 'Battery', sub: 'Settings', icon: 'battery', color: '#30d158', fn: () => nat('panel', 'battery') },
+  { k: ['display', 'brightness', 'screen'], label: 'Display & Brightness', sub: 'Settings', icon: 'sun', color: '#0a84ff', fn: () => nat('panel', 'display') },
+  { k: ['sound', 'volume', 'ringtone', 'vibrate'], label: 'Sounds', sub: 'Settings', icon: 'speaker', color: '#ff375f', fn: () => nat('panel', 'sound') },
+  { k: ['airplane', 'flight'], label: 'Airplane Mode', sub: 'Settings', icon: 'plane', color: '#ff9f0a', fn: () => nat('panel', 'airplane') },
+  { k: ['location', 'gps'], label: 'Location', sub: 'Settings', icon: 'loc', color: '#0a84ff', fn: () => nat('panel', 'location') },
+  { k: ['settings', 'android'], label: 'Phone Settings', sub: 'Settings', icon: 'gear', color: '#8e8e93', fn: () => nat('panel', 'settings') },
+  { k: ['wallpaper', 'lumen', 'home screen', 'theme', 'dark mode', 'lock screen'], label: 'Lumen Settings', sub: 'Wallpaper, look and permissions', icon: 'gear', color: '#636366', fn: () => openSettings() },
+  { k: ['flashlight', 'torch', 'light'], label: 'Flashlight', sub: 'Turn on or off', icon: 'torch', color: '#8e8e93', fn: () => { nat('setTorch', !S.status.torch); setTimeout(loadStatus, 200); } }
+];
+function calcEval(q) {
+  const s = q.replace(/×|x/gi, '*').replace(/÷/g, '/').replace(/\^/g, '**').replace(/,/g, '');
+  if (!/^[\d\s+\-*/().%]+$/.test(s) || !/\d/.test(s) || !/[+\-*/%]/.test(s.replace(/^\s*-/, ''))) return null;
+  try {
+    const v = Function('"use strict";return (' + s.replace(/(\d+(?:\.\d+)?)%/g, '($1/100)') + ')')();
+    if (typeof v !== 'number' || !isFinite(v)) return null;
+    return Math.round(v * 1e10) / 1e10;
+  } catch (e) { return null; }
+}
+function matchApps(q) {
+  q = q.toLowerCase().trim();
+  if (!q) return [];
+  const all = S.apps.concat([SETTINGS_APP]);
+  const scored = [];
+  for (const a of all) {
+    const l = a.label.toLowerCase();
+    let s = -1;
+    if (l === q) s = 100;
+    else if (l.startsWith(q)) s = 80;
+    else if (l.split(/\s+/).some(w => w.startsWith(q))) s = 60;
+    else if (l.includes(q)) s = 40;
+    else if (a.pkg.toLowerCase().includes(q.replace(/\s/g, ''))) s = 15;
+    if (s >= 0) scored.push([s + (recents().indexOf(a) >= 0 ? 5 : 0), a]);
+  }
+  return scored.sort((x, y) => y[0] - x[0]).map(x => x[1]);
+}
+function openSpot(o) {
+  if (S.spot) return;
+  const node = el('div', 'spot', `<div class="spot-top"><div class="spot-field">${ic('search', 18)}<input type="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${o.lib ? 'App Library' : 'Search'}" enterkeyhint="go"></div><button class="spot-cancel">Cancel</button></div><div class="spot-res"></div>`);
+  const layer = openLayer(node, { manual: true, close: instant => closeSpot(instant) });
+  const sp = S.spot = { layer, node, o, p: 0, input: node.querySelector('input'), top: node.querySelector('.spot-top'), res: node.querySelector('.spot-res'), shade: layer.querySelector('.shade') };
+  sp.input.addEventListener('input', () => renderSpot());
+  sp.input.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      const first = sp.res.querySelector('[data-sact],[data-app]');
+      if (first) first.click();
+    }
+  });
+  node.querySelector('.spot-cancel').onclick = () => closeSpot();
+  sp.shade.onclick = () => closeSpot();
+  sp.res.addEventListener('click', e => {
+    const a = e.target.closest('[data-app]');
+    if (a) { launchApp(S.byId[a.dataset.app], a); setTimeout(() => closeSpot(true), 300); return; }
+    const s = e.target.closest('[data-sact]');
+    if (s) {
+      const v = s.dataset.sact;
+      const q = sp.input.value.trim();
+      if (v === 'web') nat('openUrl', 'https://www.google.com/search?q=' + encodeURIComponent(q));
+      else if (v.startsWith('sys:')) SYS_SHORTCUTS[+v.slice(4)].fn();
+      else if (v === 'calc') { navigator.clipboard && navigator.clipboard.writeText(s.dataset.val).catch(() => {}); toast('Copied ' + s.dataset.val); return; }
+      closeSpot(true);
+    }
+  });
+  sp.res.addEventListener('scroll', () => { nat('hideKeyboard'); sp.input.blur(); }, { passive: true });
+  renderSpot();
+  if (o.pull) pullSpot(0); else finishSpot();
+}
+function pullSpot(p) {
+  const sp = S.spot; if (!sp) return;
+  sp.p = p;
+  sp.shade.style.transition = 'none';
+  sp.shade.style.opacity = p;
+  sp.top.style.transition = 'none';
+  sp.top.style.transform = `translateY(${(1 - p) * -40}px)`;
+  sp.top.style.opacity = p;
+  sp.res.style.transition = 'none';
+  sp.res.style.opacity = p;
+  home.style.transition = 'none';
+  home.style.transform = `translateY(${p * 30}px)`;
+}
+function releaseSpot(vy) {
+  const sp = S.spot; if (!sp) return;
+  if (sp.p > 0.3 || vy > 450) finishSpot(); else closeSpot();
+}
+function finishSpot() {
+  const sp = S.spot; if (!sp) return;
+  for (const e of [sp.shade, sp.top, sp.res]) { e.style.transition = ''; }
+  home.style.transition = '';
+  requestAnimationFrame(() => {
+    sp.layer.classList.add('on');
+    sp.shade.style.opacity = '';
+    sp.top.style.transform = 'none';
+    sp.top.style.opacity = '1';
+    sp.res.style.opacity = '1';
+    home.style.transform = '';
+    home.classList.add('sunk');
+  });
+  sp.input.focus();
+  nat('showKeyboard');
+  haptic();
+}
+function closeSpot(instant) {
+  const sp = S.spot; if (!sp) return;
+  S.spot = null;
+  sp.input.blur();
+  nat('hideKeyboard');
+  home.classList.remove('sunk');
+  home.style.transition = '';
+  home.style.transform = '';
+  for (const e of [sp.shade, sp.top, sp.res]) e.style.transition = '';
+  sp.shade.style.opacity = '0';
+  sp.top.style.transform = 'translateY(-40px)';
+  sp.top.style.opacity = '0';
+  sp.res.style.opacity = '0';
+  closeLayer(sp.layer, instant);
+}
+function spotAppGrid(apps) {
+  return `<div class="spot-apps">${apps.map(a => `<div class="app" data-app="${esc(a.id)}"><div class="ico">${iconInner(a)}</div><div class="lbl">${esc(a.label)}</div></div>`).join('')}</div>`;
+}
+function renderSpot() {
+  const sp = S.spot; if (!sp) return;
+  const q = sp.input.value.trim();
+  let h = '';
+  if (sp.o.lib) {
+    const all = (q ? matchApps(q) : S.apps.concat([SETTINGS_APP]).slice().sort((a, b) => a.label.localeCompare(b.label)));
+    let letter = '';
+    h += '<div class="spot-card alist" style="margin-top:8px">';
+    for (const a of all) {
+      const L = /[a-z]/i.test(a.label[0]) ? a.label[0].toUpperCase() : '#';
+      if (!q && L !== letter) { letter = L; h += `<div class="alpha-h">${L}</div>`; }
+      h += `<div class="spot-row" data-app="${esc(a.id)}"><div class="ico">${iconInner(a)}</div><div class="sr-t">${esc(a.label)}</div></div>`;
+    }
+    h += '</div>';
+    sp.res.innerHTML = h;
+    return;
+  }
+  if (!q) {
+    h += `<div class="spot-h"><span>Suggestions</span></div><div class="spot-card">${spotAppGrid(suggestions(8).slice(0, 8))}</div>`;
+    sp.res.innerHTML = h;
+    return;
+  }
+  const apps = matchApps(q);
+  const calc = calcEval(q);
+  if (calc != null) h += `<div class="spot-h"><span>Calculator</span></div><div class="spot-card"><div class="spot-calc" data-sact="calc" data-val="${calc}">= ${calc.toLocaleString(undefined, { maximumFractionDigits: 10 })}</div></div>`;
+  if (apps.length) {
+    const top = apps[0];
+    h += `<div class="spot-h"><span>Top Hit</span></div><div class="spot-card"><div class="spot-row tophit" data-app="${esc(top.id)}"><div class="ico">${iconInner(top)}</div><div><div class="sr-t">${esc(top.label)}</div><div class="sr-s">App</div></div></div></div>`;
+    if (apps.length > 1) h += `<div class="spot-h"><span>Apps</span></div><div class="spot-card">${spotAppGrid(apps.slice(1, 9))}</div>`;
+  }
+  const ql = q.toLowerCase();
+  const sys = SYS_SHORTCUTS.map((s, i) => [s, i]).filter(([s]) => s.k.some(k => k.startsWith(ql) || ql.startsWith(k)));
+  if (sys.length) h += `<div class="spot-h"><span>Settings</span></div><div class="spot-card">${sys.map(([s, i]) => `<div class="spot-row" data-sact="sys:${i}"><div class="sr-i" style="background:${s.color}">${ic(s.icon, 22)}</div><div><div class="sr-t">${esc(s.label)}</div><div class="sr-s">${esc(s.sub)}</div></div></div>`).join('')}</div>`;
+  h += `<div class="spot-h"><span>Search the Web</span></div><div class="spot-card"><div class="spot-row" data-sact="web"><div class="sr-i" style="background:#8e8e93">${ic('globe', 22)}</div><div class="sr-t">${esc(q)}</div></div></div>`;
+  sp.res.innerHTML = h;
+}
+
+// ---------------------------------------------------------------- control center
+function ccHTML() {
+  const s = S.status, m = S.media;
+  const art = m && m.art ? `style="background-image:url('/media/art?${encodeURIComponent(m.title || '')}')"` : '';
+  return `<div class="cc-status"><div>${esc(s.carrier || '')}</div><div class="sb-r">${statusRightHTML()}</div></div>
+  <div class="cc-in"><div class="cc-grid">
+    <div class="ccm big"><div class="conn">
+      <div class="cbtn o ${s.airplane ? 'on' : ''}" data-cc="airplane">${ic('plane', 26)}</div>
+      <div class="cbtn g ${s.onCell ? 'on' : ''}" data-cc="cell">${ic('antenna', 26)}</div>
+      <div class="cbtn ${s.wifi ? 'on' : ''}" data-cc="wifi">${ic('wifi', 24)}</div>
+      <div class="cbtn ${s.bt ? 'on' : ''}" data-cc="bt">${ic('bt', 26)}</div>
+    </div></div>
+    <div class="ccm big ccmedia" data-cc="mediaopen">
+      <div style="display:flex;gap:10px;align-items:center;min-width:0"><div class="art" ${art}></div><div style="min-width:0;flex:1"><div class="t">${esc(m ? m.title || 'Unknown' : 'Not Playing')}</div><div class="a">${esc(m ? m.artist : '')}</div></div></div>
+      <div class="ctl"><button data-cc="prev">${ic('prev', 24)}</button><button data-cc="toggle">${ic(m && m.playing ? 'pause' : 'play', 30)}</button><button data-cc="next">${ic('next', 24)}</button></div>
+    </div>
+    <div class="ccm rot ${s.rotationLocked ? 'on-w' : ''}" data-cc="rot">${ic('rot', 30)}</div>
+    <div class="ccm moon ${s.dnd ? 'on-w' : ''}" data-cc="dnd">${ic('moon', 28)}</div>
+    <div class="ccm h2" style="grid-column:3;grid-row:3 / span 2"><div class="slider" data-sl="bright"><div class="fill" style="height:${Math.round((s.brightness != null ? s.brightness : .5) * 100)}%"></div><div class="sicon">${ic('sun', 26)}</div></div></div>
+    <div class="ccm h2" style="grid-column:4;grid-row:3 / span 2"><div class="slider" data-sl="vol"><div class="fill" style="height:${Math.round((s.volume != null ? s.volume : .5) * 100)}%"></div><div class="sicon">${ic('speaker', 26)}</div></div></div>
+    <div class="ccm w2 ccwide" style="grid-column:1 / span 2;grid-row:4" data-cc="lumen"><div class="ci">${ic('gear', 20)}</div><span>Lumen Settings</span></div>
+    <div class="ccm torch ${s.torch ? 'on-w' : ''}" data-cc="torch">${ic('torch', 28)}</div>
+    <div class="ccm" data-cc="timer">${ic('timer', 28)}</div>
+    <div class="ccm" data-cc="calc">${ic('calc', 28)}</div>
+    <div class="ccm" data-cc="camera">${ic('camera', 28)}</div>
+  </div><div class="cc-hint">Swipe up to close</div></div>`;
+}
+function openCC(p0) {
+  if (S.cc) return;
+  loadStatus();
+  const node = el('div', 'cc', ccHTML());
+  const layer = openLayer(node, { manual: true, close: instant => closeCC(instant) });
+  S.cc = { layer, node, p: 0, shade: layer.querySelector('.shade') };
+  wireCC(node);
+  pullCC(p0 || 0);
+  if (p0 == null) finishCC();
+}
+function ccRefresh() {
+  if (!S.cc) return;
+  loadStatus();
+  const node = S.cc.node;
+  if (node.querySelector('.slider.active')) return;
+  const inn = node.querySelector('.cc-in');
+  const keep = inn.getAttribute('style');
+  node.innerHTML = ccHTML();
+  node.querySelector('.cc-in').setAttribute('style', keep || '');
+}
+function pullCC(p) {
+  const c = S.cc; if (!c) return;
+  c.p = p;
+  const inn = c.node.querySelector('.cc-in');
+  c.shade.style.transition = 'none';
+  c.shade.style.opacity = p;
+  inn.style.transition = 'none';
+  inn.style.transform = `translateY(${(1 - p) * -60}px) scale(${0.85 + 0.15 * p})`;
+  inn.style.opacity = p;
+  c.node.querySelector('.cc-status').style.opacity = p;
+  $('#status').style.opacity = 1 - p;
+}
+function releaseCC(dy, vy) { const c = S.cc; if (!c) return; if (c.p > 0.28 || vy > 500) finishCC(); else closeCC(); }
+function finishCC() {
+  const c = S.cc; if (!c) return;
+  const inn = c.node.querySelector('.cc-in');
+  c.shade.style.transition = ''; inn.style.transition = '';
+  requestAnimationFrame(() => {
+    c.layer.classList.add('on');
+    c.shade.style.opacity = '';
+    inn.style.transform = 'none';
+    inn.style.opacity = '1';
+    c.node.querySelector('.cc-status').style.opacity = '1';
+  });
+  $('#status').style.opacity = '0';
+  haptic();
+  clearInterval(S.ccT);
+  S.ccT = setInterval(ccRefresh, 2000);
+}
+function closeCC(instant) {
+  const c = S.cc; if (!c) return;
+  S.cc = null;
+  clearInterval(S.ccT);
+  const inn = c.node.querySelector('.cc-in');
+  c.shade.style.transition = ''; inn.style.transition = '';
+  c.shade.style.opacity = '0';
+  inn.style.transform = 'translateY(-60px) scale(.85)';
+  inn.style.opacity = '0';
+  $('#status').style.opacity = '';
+  closeLayer(c.layer, instant);
+}
+function wireCC(node) {
+  let sy = null, st = 0, moved = false, slider = null, sv = 0, sh = 1, lastSend = 0;
+  node.addEventListener('pointerdown', e => {
+    sy = e.clientY; st = performance.now(); moved = false;
+    const mod = e.target.closest('.ccm, .cbtn');
+    if (mod) mod.classList.add('press');
+    const sl = e.target.closest('.slider');
+    if (sl) {
+      if (sl.dataset.sl === 'bright' && S.status.canWrite === false) {
+        toast('Allow Lumen to change settings, then come back');
+        nat('panel', 'write');
+        return;
+      }
+      slider = sl; sl.classList.add('active');
+      sh = sl.getBoundingClientRect().height;
+      sv = parseFloat(sl.querySelector('.fill').style.height) / 100 || 0;
+      sl.setPointerCapture(e.pointerId);
+    }
+  });
+  node.addEventListener('pointermove', e => {
+    if (sy == null) return;
+    const dy = e.clientY - sy;
+    if (Math.abs(dy) > 8) { moved = true; $$('.press', node).forEach(x => x.classList.remove('press')); }
+    if (slider) {
+      const v = clamp(sv - dy / sh, 0, 1);
+      slider.querySelector('.fill').style.height = (v * 100) + '%';
+      slider.classList.toggle('lit', v > 0.18);
+      const now = performance.now();
+      if (now - lastSend > 45) {
+        lastSend = now;
+        if (slider.dataset.sl === 'vol') nat('setVolume', v); else nat('setBrightness', v);
+      }
+      if ((v === 0 || v === 1) && !slider._edge) { slider._edge = true; haptic(); }
+      if (v > 0 && v < 1) slider._edge = false;
+      slider._v = v;
+      return;
+    }
+    const inn = node.querySelector('.cc-in');
+    if (dy < 0) { inn.style.transition = 'none'; inn.style.transform = `translateY(${dy * 0.5}px) scale(${1 + dy / 2000})`; }
+  });
+  const up = e => {
+    if (sy == null) return;
+    const dy = e.clientY - sy;
+    sy = null;
+    $$('.press', node).forEach(x => x.classList.remove('press'));
+    if (slider) {
+      if (slider._v != null) { if (slider.dataset.sl === 'vol') nat('setVolume', slider._v); else nat('setBrightness', slider._v); }
+      slider.classList.remove('active');
+      slider = null;
+      return;
+    }
+    const inn = node.querySelector('.cc-in');
+    inn.style.transition = '';
+    if (dy < -60) { closeCC(); return; }
+    inn.style.transform = 'none';
+    if (moved) return;
+    const b = e.target.closest('[data-cc]');
+    if (!b) { if (!e.target.closest('.ccm')) closeCC(); return; }
+    ccAction(b.dataset.cc);
+  };
+  node.addEventListener('pointerup', up);
+  node.addEventListener('pointercancel', up);
+}
+function ccAction(a) {
+  haptic();
+  const after = () => setTimeout(ccRefresh, 250);
+  switch (a) {
+    case 'airplane': nat('panel', 'airplane'); break;
+    case 'cell': nat('panel', 'internet'); break;
+    case 'wifi': nat('panel', 'wifi'); break;
+    case 'bt': nat('panel', 'bt'); break;
+    case 'prev': case 'next': case 'toggle': nat('mediaCmd', a); setTimeout(() => { loadMedia(); ccRefresh(); }, 400); return;
+    case 'mediaopen': if (!S.status.notifAccess) { toast('Allow notification access to control music'); nat('panel', 'notifAccess'); } else if (S.media && S.byPkg[S.media.pkg]) { launchApp(S.byPkg[S.media.pkg]); closeCC(true); } return;
+    case 'rot': if (nat('toggleRotation') === 'perm') toast('Allow Lumen to change settings, then try again'); after(); return;
+    case 'dnd': if (nat('toggleDnd') === 'perm') toast('Allow Do Not Disturb access, then try again'); after(); return;
+    case 'torch': nat('setTorch', !S.status.torch); after(); return;
+    case 'timer': nat('special', 'timer'); closeCC(true); return;
+    case 'calc': nat('special', 'calculator'); closeCC(true); return;
+    case 'camera': nat('special', 'camera'); closeCC(true); return;
+    case 'lumen': closeCC(); setTimeout(() => openSettings(), 200); return;
+  }
+  if (!N) toast('Opens your phone setting');
+}
+
+// ---------------------------------------------------------------- notifications & lock screen look
+function loadNotifs() {
+  const n = natJ('notifications');
+  S.notifs = Array.isArray(n) ? n : (N ? [] : S.notifs);
+  const b = {};
+  for (const x of S.notifs) if (!x.ongoing && !x.media) b[x.pkg] = (b[x.pkg] || 0) + 1;
+  S.badges = b;
+  if (S.mode === 'home' && S.layout) { if (!S.drag) render(); }
+  refreshLists();
+}
+function loadMedia() {
+  S.media = natJ('media');
+  refreshWidgets();
+  if (S.cc) ccRefresh();
+  refreshLists();
+}
+function notifCard(n, lockMode) {
+  const a = S.byPkg[n.pkg] || { label: n.app, pkg: n.pkg };
+  const hide = lockMode && !S.settings.lockPreviews;
+  return `<div class="ncard" data-key="${esc(n.key)}" data-clear="${n.clearable ? 1 : 0}"><div class="ico">${iconInner(a)}</div><div class="nb"><div class="nh"><span>${esc(n.app)}</span><span>${ago(n.time)}</span></div>${hide ? '<div class="nx">Notification</div>' : `<div class="nt">${esc(n.title)}</div><div class="nx">${esc(n.text)}</div>`}</div></div>`;
+}
+function mediaLockHTML() {
+  const m = S.media;
+  if (!m || !m.title) return '';
+  const art = m.art ? `style="background-image:url('/media/art?${encodeURIComponent(m.title)}')"` : '';
+  return `<div class="media-lk"><div class="ml-top"><div class="art" ${art}></div><div style="min-width:0"><div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.title)}</div><div style="opacity:.7;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.artist)}</div></div></div><div class="ctl"><button data-mc="prev">${ic('prev', 26)}</button><button data-mc="toggle">${ic(m.playing ? 'pause' : 'play', 32)}</button><button data-mc="next">${ic('next', 26)}</button></div></div>`;
+}
+function complicationsHTML() {
+  const out = [];
+  const p = S.status.battery != null ? S.status.battery : 100;
+  out.push(`<div class="lk-c">${ringSVG(p, 30, 3.5, '#fff')}<small style="margin-top:2px">${p}%</small></div>`);
+  if (S.weather) out.push(`<div class="lk-c">${wIcon(S.weather.code, S.weather.day, 22)}<span>${S.weather.temp}°</span></div>`);
+  const ev = Array.isArray(S.events) ? S.events.find(e => !e.allDay && e.begin > Date.now() - 3600e3) : null;
+  if (ev) out.push(`<div class="lk-c wide"><small>${esc(evTime(ev))}</small><span style="font-size:13px;max-width:130px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(ev.title)}</span></div>`);
+  return out.join('');
+}
+function listHTML(lockMode) {
+  const list = S.notifs.filter(n => !n.media);
+  if (!N || S.status.notifAccess !== false) {
+    if (!list.length) return mediaLockHTML() + (lockMode ? '' : '<div class="nc-empty">No Older Notifications</div>');
+    return mediaLockHTML() + (lockMode ? '' : `<div class="nc-hd"><span>Notifications</span><div class="nc-x" data-clearall="1">${ic('x', 16)}</div></div>`) + list.map(n => notifCard(n, lockMode)).join('');
+  }
+  return `<div class="ncard" data-perm="1"><div class="nb"><div class="nt">Show your notifications here</div><div class="nx">Tap to let Lumen read notifications. This also turns on app badges and music controls.</div></div></div>`;
+}
+function lockScreenHTML(lockMode) {
+  const d = new Date();
+  return `<div class="nc-in">
+    <div class="lk-top">${lockMode ? `<div class="lk-lock">${ic('lock', 18)}</div>` : ''}
+      <div class="lk-date">${esc(fmtDateLong(d))}</div>
+      <div class="lk-time">${fmtTime(d)}</div>
+      <div class="lk-wid">${complicationsHTML()}</div>
+    </div>
+    <div class="nlist">${listHTML(lockMode)}</div>
+    ${lockMode ? `<div class="lk-bot"><div class="lk-btn ${S.status.torch ? 'on' : ''}" data-lk="torch">${ic('torch', 24)}</div><div class="lk-btn" data-lk="camera">${ic('camera', 24)}</div></div><div class="lk-hint">Swipe up to open<div class="homebar"></div></div>` : `<div class="lk-hint">Swipe up to close<div class="homebar"></div></div>`}
+  </div>`;
+}
+function refreshLists() {
+  if (S.nc) { const l = S.nc.node.querySelector('.nlist'); if (l) l.innerHTML = listHTML(false); }
+  if (S.mode === 'lock') {
+    const l = $('#lock .nlist'); if (l) l.innerHTML = listHTML(true);
+    const w = $('#lock .lk-wid'); if (w) w.innerHTML = complicationsHTML();
+  }
+}
+function tickLockClock() {
+  $$('.lk-time').forEach(e => e.textContent = fmtTime(new Date()));
+  $$('.lk-date').forEach(e => e.textContent = fmtDateLong(new Date()));
+}
+
+// a vertical swipe container with swipe-to-clear cards
+function wireSheetGestures(root, opts) {
+  let g = null;
+  root.addEventListener('pointerdown', e => {
+    const card = e.target.closest('.ncard');
+    const inList = e.target.closest('.nlist');
+    g = { x0: e.clientX, y0: e.clientY, card, inList, mode: null, samples: [[performance.now(), e.clientX, e.clientY]], lpT: null, t: e.target };
+    const lk = e.target.closest('.lk-btn');
+    if (lk) {
+      g.lk = lk;
+      g.lpT = setTimeout(() => { lk.classList.add('press'); haptic('heavy'); g.lkFired = true; opts.lockButton && opts.lockButton(lk.dataset.lk, lk); setTimeout(() => lk.classList.remove('press'), 260); }, 380);
+    }
+  });
+  root.addEventListener('pointermove', e => {
+    if (!g) return;
+    const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
+    g.samples.push([performance.now(), e.clientX, e.clientY]);
+    if (g.samples.length > 6) g.samples.shift();
+    if (!g.mode) {
+      if (Math.hypot(dx, dy) < 9) return;
+      clearTimeout(g.lpT);
+      if (g.card && Math.abs(dx) > Math.abs(dy) && g.card.dataset.clear === '1') g.mode = 'card';
+      else if (!g.inList || (dy < 0 && g.inList.scrollHeight <= g.inList.clientHeight + 2)) g.mode = 'vert';
+      else g.mode = 'none';
+    }
+    if (g.mode === 'card') { g.card.style.transition = 'none'; g.card.style.transform = `translateX(${Math.min(0, dx)}px)`; }
+    else if (g.mode === 'vert') opts.onMove && opts.onMove(dy);
+  });
+  const up = e => {
+    if (!g) return;
+    clearTimeout(g.lpT);
+    const [vx, vy] = velocity(g.samples);
+    const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
+    const mode = g.mode, gg = g;
+    g = null;
+    if (mode === 'card') {
+      gg.card.style.transition = '';
+      if (dx < -110 || vx < -700) {
+        gg.card.classList.add('gone');
+        haptic();
+        nat('dismissNotif', gg.card.dataset.key);
+        setTimeout(() => gg.card.remove(), 400);
+      } else gg.card.style.transform = '';
+      return;
+    }
+    if (mode === 'vert') { opts.onEnd && opts.onEnd(dy, vy); return; }
+    if (mode || gg.lkFired) return;
+    if (e.type === 'pointercancel') return;
+    const t = gg.t;
+    if (t.closest('[data-clearall]')) { nat('dismissAll'); haptic(); $$('.ncard', root).forEach(c => c.classList.add('gone')); setTimeout(loadNotifs, 450); return; }
+    if (t.closest('[data-perm]')) { nat('panel', 'notifAccess'); return; }
+    const mc = t.closest('[data-mc]');
+    if (mc) { nat('mediaCmd', mc.dataset.mc); haptic(); setTimeout(loadMedia, 400); return; }
+    const card = t.closest('.ncard[data-key]');
+    if (card) { opts.openNotif && opts.openNotif(card.dataset.key); return; }
+    if (gg.lk) { toast('Press and hold'); return; }
+    opts.onTap && opts.onTap(t);
+  };
+  root.addEventListener('pointerup', up);
+  root.addEventListener('pointercancel', up);
+}
+
+function openNC(dy0) {
+  if (S.nc) return;
+  loadNotifs();
+  const node = el('div', 'nc', `<div class="nc-bg"></div>${lockScreenHTML(false)}`);
+  const bg = node.querySelector('.nc-bg');
+  bg.className = 'nc-bg ' + wall.className;
+  bg.style.backgroundImage = wall.style.backgroundImage;
+  bg.style.backgroundSize = 'cover';
+  bg.style.backgroundPosition = 'center';
+  bg.style.filter = 'blur(24px) brightness(.8) saturate(1.3)';
+  bg.style.transform = 'scale(1.15)';
+  const layer = openLayer(node, { manual: true, noShade: true, close: instant => closeNC(instant) });
+  S.nc = { layer, node, inn: node.querySelector('.nc-in'), bg };
+  wireSheetGestures(node, {
+    onMove: dy => { if (dy < 0) { S.nc.inn.style.transition = 'none'; S.nc.inn.style.transform = `translateY(${dy}px)`; } },
+    onEnd: (dy, vy) => { if (dy < -GEO.H * 0.18 || vy < -600) closeNC(); else { S.nc.inn.style.transition = ''; S.nc.inn.style.transform = 'none'; } },
+    openNotif: key => { nat('openNotif', key); closeNC(true); }
+  });
+  layer.classList.add('on');
+  if (dy0 != null) pullNC(dy0); else finishNC();
+}
+function pullNC(dy) {
+  const n = S.nc; if (!n) return;
+  const H = GEO.H;
+  n.inn.style.transition = 'none';
+  n.inn.style.transform = `translateY(${Math.min(0, -H + dy * 1.15)}px)`;
+  n.bg.style.transition = 'none';
+  n.bg.style.opacity = clamp(dy / (H * 0.5), 0, 1);
+  $('#status').style.opacity = 1 - clamp(dy / 120, 0, 1);
+}
+function releaseNC(dy, vy) { if (!S.nc) return; if (dy > GEO.H * 0.2 || vy > 600) finishNC(); else closeNC(); }
+function finishNC() {
+  const n = S.nc; if (!n) return;
+  n.inn.style.transition = ''; n.bg.style.transition = 'opacity .35s';
+  requestAnimationFrame(() => { n.inn.style.transform = 'none'; n.bg.style.opacity = '1'; });
+  $('#status').style.opacity = '0';
+  haptic();
+}
+function closeNC(instant) {
+  const n = S.nc; if (!n) return;
+  S.nc = null;
+  n.inn.style.transition = ''; n.bg.style.transition = 'opacity .4s';
+  n.inn.style.transform = `translateY(${-GEO.H}px)`;
+  n.bg.style.opacity = '0';
+  $('#status').style.opacity = '';
+  closeLayer(n.layer, instant);
+}
+
+// the lock screen look (separate full-screen window shown over the phone's own lock)
+function renderLock() {
+  const root = $('#lock');
+  root.innerHTML = lockScreenHTML(true);
+  const inn = root.querySelector('.nc-in');
+  if (!root._wired) {
+    root._wired = true;
+    wireSheetGestures(root, {
+      onMove: dy => { const i = root.querySelector('.nc-in'); if (dy < 0) { i.style.transition = 'none'; i.style.transform = `translateY(${dy}px)`; i.style.opacity = 1 + dy / (GEO.H * 0.8); } },
+      onEnd: (dy, vy) => {
+        const i = root.querySelector('.nc-in');
+        i.style.transition = 'transform .45s var(--ease-s), opacity .35s';
+        if (dy < -GEO.H * 0.16 || vy < -550) {
+          i.style.transform = `translateY(${-GEO.H}px)`;
+          i.style.opacity = '0';
+          wall.style.transition = 'transform .5s var(--ease-s)';
+          wall.style.transform = 'scale(1.1)';
+          haptic();
+          setTimeout(() => { nat('unlock'); if (!N) setTimeout(resetLock, 900); }, 160);
+        } else { i.style.transform = 'none'; i.style.opacity = '1'; }
+      },
+      openNotif: key => nat('openNotif', key),
+      lockButton: (k, b) => {
+        if (k === 'torch') { const on = !S.status.torch; nat('setTorch', on); S.status.torch = on; b.classList.toggle('on', on); }
+        else if (k === 'camera') nat('special', 'securecamera');
+      }
+    });
+  }
+  return inn;
+}
+function resetLock() {
+  wall.style.transform = '';
+  loadStatus(); loadNotifs(); loadMedia();
+  nextEvents();
+  renderLock();
+}
+
+// ---------------------------------------------------------------- sheets (settings, widgets, welcome)
+function openSheet(title, build, opts = {}) {
+  const node = el('div', 'sheet', `<div class="sheet-hd">${esc(title)}<button class="done">Done</button></div><div class="sheet-bd"></div>`);
+  const layer = openLayer(node, { close: () => close() });
+  const bd = node.querySelector('.sheet-bd');
+  const shade = layer.querySelector('.shade');
+  shade.style.background = 'rgba(0,0,0,.35)';
+  shade.style.backdropFilter = 'none';
+  shade.style.webkitBackdropFilter = 'none';
+  function close() { S.settingsRefresh = null; nat('hideKeyboard'); closeLayer(layer); if (opts.onClose) opts.onClose(); }
+  node.querySelector('.done').onclick = close;
+  shade.onclick = close;
+  const refresh = () => { const st = bd.scrollTop; bd.innerHTML = ''; build(bd, close); bd.scrollTop = st; };
+  refresh();
+  // pull the header down to close
+  const hd = node.querySelector('.sheet-hd');
+  let y0 = null;
+  hd.addEventListener('pointerdown', e => { y0 = e.clientY; node.style.transition = 'none'; hd.setPointerCapture(e.pointerId); });
+  hd.addEventListener('pointermove', e => { if (y0 != null) node.style.transform = `translateY(${Math.max(0, e.clientY - y0)}px)`; });
+  hd.addEventListener('pointerup', e => { if (y0 == null) return; const d = e.clientY - y0; y0 = null; node.style.transition = ''; if (d > 120) { node.style.transform = ''; close(); } else node.style.transform = 'none'; });
+  return { layer, refresh, close };
+}
+function grp(title, footer) {
+  const wrap = el('div');
+  if (title) wrap.appendChild(el('div', 'grp-t', esc(title)));
+  const g = el('div', 'grp');
+  wrap.appendChild(g);
+  if (footer) wrap.appendChild(el('div', 'grp-f', esc(footer)));
+  return { wrap, g };
+}
+function row(g, o) {
+  const r = el('div', 'row');
+  let h = '';
+  if (o.icon) h += `<div class="ri" style="background:${o.color || '#8e8e93'}">${ic(o.icon, 18)}</div>`;
+  h += `<span class="${o.cls || ''}">${esc(o.label)}</span>`;
+  if (o.toggle != null) h += `<div class="tog ${o.toggle ? 'on' : ''}"></div>`;
+  else if (o.seg) h += `<div class="seg">${o.seg.map(([v, l]) => `<button data-v="${esc(v)}" class="${v === o.value ? 'on' : ''}">${esc(l)}</button>`).join('')}</div>`;
+  else if (o.right != null || o.chev) h += `<div class="rt">${o.right != null ? o.right : ''}${o.chev ? ic('chevR', 16) : ''}</div>`;
+  r.innerHTML = h;
+  if (o.toggle != null) r.onclick = () => { const t = r.querySelector('.tog'); const v = !t.classList.contains('on'); t.classList.toggle('on', v); haptic(); o.onChange && o.onChange(v); };
+  else if (o.seg) r.querySelectorAll('.seg button').forEach(b => b.onclick = () => { r.querySelectorAll('.seg button').forEach(x => x.classList.toggle('on', x === b)); haptic(); o.onChange && o.onChange(b.dataset.v); });
+  else if (o.onClick) r.onclick = o.onClick;
+  g.appendChild(r);
+  return r;
+}
+function setS(k, v) { S.settings[k] = v; saveSettings(); }
+const okMark = on => on ? `<span class="check">On</span>` : 'Off';
+
+function openSettings(section) {
+  loadStatus();
+  const sh = openSheet('Lumen Settings', (bd) => {
+    const s = S.status;
+    // setup
+    let G1 = grp('Set Up', 'Lumen needs these Android permissions to act like a full home screen. Each one opens the right Android page.');
+    row(G1.g, { icon: 'home', color: '#0a84ff', label: 'Default home app', right: s.isDefault ? '<span class="check">Lumen</span>' : 'Choose', chev: true, onClick: () => nat('panel', 'home') });
+    row(G1.g, { icon: 'bell', color: '#ff3b30', label: 'Notification access', right: okMark(s.notifAccess), chev: true, onClick: () => nat('panel', 'notifAccess') });
+    row(G1.g, { icon: 'sun', color: '#0a84ff', label: 'Brightness & rotation control', right: okMark(s.canWrite), chev: true, onClick: () => nat('panel', 'write') });
+    row(G1.g, { icon: 'moon', color: '#5e5ce6', label: 'Do Not Disturb control', right: okMark(s.dndAccess), chev: true, onClick: () => nat('panel', 'dndAccess') });
+    row(G1.g, { icon: 'loc', color: '#0a84ff', label: 'Location for weather', right: okMark(s.locPerm), chev: true, onClick: () => s.locPerm ? nat('panel', 'appinfo') : nat('requestPerm', 'location') });
+    row(G1.g, { icon: 'cal', color: '#ff3b30', label: 'Calendar events', right: okMark(s.calPerm), chev: true, onClick: () => s.calPerm ? nat('panel', 'appinfo') : nat('requestPerm', 'calendar') });
+    bd.appendChild(G1.wrap);
+
+    // lock screen
+    const G2 = grp('Lock Screen', 'Shows the Lumen lock screen each time the screen turns off. Swipe up on it, then Android asks for your PIN or fingerprint as usual. Needs "Display over other apps".');
+    row(G2.g, { icon: 'lock', color: '#1c1c1e', label: 'Lumen lock screen', toggle: !!s.lockLook, onChange: v => {
+      const r = nat('setLockLook', v);
+      if (r === 'overlay') toast('Turn on "Display over other apps" for Lumen, then come back and turn this on');
+      setTimeout(() => { loadStatus(); sh.refresh(); }, 400);
+    } });
+    row(G2.g, { icon: 'eye', color: '#8e8e93', label: 'Show message text on lock screen', toggle: !!S.settings.lockPreviews, onChange: v => setS('lockPreviews', v) });
+    bd.appendChild(G2.wrap);
+
+    // wallpaper
+    const G3 = grp('Wallpaper');
+    const wp = el('div', 'wps');
+    const cur = S.settings.wallpaper;
+    wp.innerHTML = WALLS.map(w => `<div class="wp-th wp-${w} ${cur === w ? 'on' : ''}" data-wp="${w}"></div>`).join('') +
+      `<div class="wp-th ${cur === 'photo' ? 'on' : ''}" data-wp="photo" style="display:flex;align-items:center;justify-content:center;background:var(--fill)${cur === 'photo' && wpURL ? `;background-image:url('${wpURL}')` : ''}">${ic('photo', 26, 'style="fill:var(--blue)"')}</div>`;
+    wp.onclick = e => {
+      const t = e.target.closest('[data-wp]');
+      if (!t) return;
+      if (t.dataset.wp === 'photo') { pickPhoto(); return; }
+      setS('wallpaper', t.dataset.wp);
+      applyWallpaper();
+      haptic();
+      wp.querySelectorAll('.wp-th').forEach(x => x.classList.toggle('on', x === t));
+    };
+    G3.g.appendChild(wp);
+    row(G3.g, { icon: 'photo', color: '#ff9f0a', label: 'Choose a Photo…', chev: true, onClick: pickPhoto });
+    bd.appendChild(G3.wrap);
+
+    // appearance
+    const G4 = grp('Appearance');
+    row(G4.g, { label: 'Look', seg: [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], value: S.settings.theme, onChange: v => { setS('theme', v); applyTheme(); } });
+    row(G4.g, { label: 'Reduce see-through effects', toggle: !!S.settings.solid, onChange: v => { setS('solid', v); applyTheme(); } });
+    row(G4.g, { label: 'App names on Home Screen', toggle: !!S.settings.labels, onChange: v => { setS('labels', v); applyTheme(); } });
+    row(G4.g, { label: 'Battery percentage', toggle: !!S.settings.battPct, onChange: v => { setS('battPct', v); renderStatus(); } });
+    row(G4.g, { label: '24-hour time', toggle: !!S.settings.clock24, onChange: v => { setS('clock24', v); renderStatus(); refreshWidgets(); } });
+    G4.g.classList.add('noi');
+    bd.appendChild(G4.wrap);
+
+    // home screen
+    const G5 = grp('Home Screen');
+    row(G5.g, { label: 'New apps', seg: [['home', 'Home Screen'], ['library', 'App Library']], value: S.settings.newApps, onChange: v => setS('newApps', v) });
+    row(G5.g, { label: 'Add a widget', chev: true, cls: 'blue', onClick: openWidgetGallery });
+    row(G5.g, { label: 'Reset Home Screen layout', cls: 'red', onClick: () => alertBox('Reset Home Screen?', 'Your apps go back to the starting layout. Nothing is deleted.', [
+      { label: 'Reset', red: true, fn: () => { LS.set('layout', null); S.layout = null; S.els.forEach(e => e.remove()); S.els.clear(); syncLayout(); render(); toast('Home Screen reset'); } },
+      { label: 'Cancel', bold: true }]) });
+    G5.g.classList.add('noi');
+    bd.appendChild(G5.wrap);
+
+    // weather
+    const G6 = grp('Weather', S.settings.city ? 'Using the city you set.' : 'Using your phone’s location. Set a city if you prefer.');
+    row(G6.g, { label: 'Units', seg: [['F', '°F'], ['C', '°C']], value: S.settings.units, onChange: v => { setS('units', v); refreshWeather(true); } });
+    const cityRow = el('div', 'row');
+    cityRow.innerHTML = `<input class="txtin" placeholder="City (leave empty for my location)" value="${esc(S.settings.city ? S.settings.city.name : '')}" enterkeyhint="search">`;
+    const cin = cityRow.querySelector('input');
+    cin.addEventListener('focus', () => nat('showKeyboard'));
+    cin.addEventListener('keydown', async e => {
+      if (e.key !== 'Enter') return;
+      const q = cin.value.trim();
+      nat('hideKeyboard'); cin.blur();
+      if (!q) { setS('city', null); S.weather = null; refreshWeather(true); sh.refresh(); return; }
+      try {
+        const j = await (await fetch('https://geocoding-api.open-meteo.com/v1/search?count=1&name=' + encodeURIComponent(q))).json();
+        const r = j.results && j.results[0];
+        if (!r) { toast("Couldn't find that city"); return; }
+        setS('city', { lat: r.latitude, lon: r.longitude, name: r.name });
+        S.weather = null;
+        await refreshWeather(true);
+        toast('Weather set to ' + r.name);
+        sh.refresh();
+      } catch (err) { toast('No internet right now'); }
+    });
+    G6.g.appendChild(cityRow);
+    G6.g.classList.add('noi');
+    bd.appendChild(G6.wrap);
+
+    const G7 = grp('About');
+    row(G7.g, { label: 'Lumen', right: 'Version ' + esc(nat('version') || 'preview') });
+    row(G7.g, { label: 'Phone settings', chev: true, onClick: () => nat('panel', 'settings') });
+    row(G7.g, { label: 'Show welcome again', chev: true, onClick: () => { sh.close(); setTimeout(openWelcome, 400); } });
+    G7.g.classList.add('noi');
+    bd.appendChild(G7.wrap);
+    if (section === 'weather') setTimeout(() => cityRow.scrollIntoView({ block: 'center' }), 450);
+  });
+  S.settingsRefresh = () => { loadStatus(); sh.refresh(); };
+}
+
+function openWidgetGallery() {
+  openSheet('Add Widget', (bd, close) => {
+    const g = el('div');
+    g.style.cssText = 'display:flex;flex-direction:column;gap:22px;padding-top:10px';
+    for (const k of Object.keys(WIDGETS)) {
+      for (const s of WIDGETS[k].sizes) {
+        const w = widgetHTML(k, s);
+        const wpx = s === 'm' ? GEO.W - 32 : (GEO.W - 32) / 2 - 7;
+        const hpx = s === 'm' ? GEO.icon + GEO.ch : wpx;
+        const card = el('div', '', `<div style="display:flex;align-items:center;gap:14px"><div class="wdg ${w.cls}" style="--ww:${wpx}px;--wh:${hpx}px;pointer-events:none">${w.html}</div>${s === 's' ? `<div><div style="font-weight:600;font-size:17px">${WIDGETS[k].name}</div><div style="color:var(--sub);font-size:14px">Small</div></div>` : ''}</div>${s === 'm' ? `<div style="font-weight:600;font-size:17px;margin-top:8px">${WIDGETS[k].name} <span style="color:var(--sub);font-weight:400;font-size:14px">Medium</span></div>` : ''}<button class="bigbtn" style="margin-top:10px;height:42px;font-size:15px">Add Widget</button>`);
+        card.querySelector('button').onclick = () => {
+          const p = clamp(S.cur - 1, 0, S.layout.pages.length - 1);
+          S.layout.pages[p].unshift({ t: 'w', k, s, uid: uid() });
+          normalize(); saveLayout(); render();
+          haptic('success');
+          close();
+          refreshWeather();
+        };
+        g.appendChild(card);
+      }
+    }
+    bd.appendChild(g);
+  });
+}
+
+function openWelcome() {
+  loadStatus();
+  const sh = openSheet('Welcome', (bd, close) => {
+    const s = S.status;
+    const hero = el('div', 'welcome-hero', `<div style="width:84px;height:84px;margin:0 auto;border-radius:22.5%;-webkit-mask-image:var(--squircle);mask-image:var(--squircle);-webkit-mask-size:100% 100%;background:linear-gradient(135deg,#3a7bff,#7a4dff 55%,#ff5e9c);display:flex;align-items:center;justify-content:center"><svg width="52" height="52" viewBox="0 0 108 108"><path fill="#fff" fill-opacity=".25" d="M54 30a24 24 0 100 48 24 24 0 000-48z"/><path fill="#fff" fill-rule="evenodd" d="M54 34a20 20 0 100 40 20 20 0 000-40zm0 6a14 14 0 110 28 14 14 0 010-28z"/><circle cx="54" cy="54" r="7" fill="#fff"/></svg></div><h1>Welcome to Lumen</h1><p>Your new home screen. A few quick steps let it work like a full phone home screen.</p>`);
+    bd.appendChild(hero);
+    const G1 = grp('Quick Setup');
+    row(G1.g, { icon: 'home', color: '#0a84ff', label: '1. Make Lumen your home app', right: s.isDefault ? '<span class="check">Done</span>' : '', chev: !s.isDefault, onClick: () => nat('panel', 'home') });
+    row(G1.g, { icon: 'bell', color: '#ff3b30', label: '2. Notifications & badges', right: s.notifAccess ? '<span class="check">Done</span>' : '', chev: !s.notifAccess, onClick: () => nat('panel', 'notifAccess') });
+    row(G1.g, { icon: 'loc', color: '#30d158', label: '3. Weather for your area', right: s.locPerm ? '<span class="check">Done</span>' : '', chev: !s.locPerm, onClick: () => nat('requestPerm', 'location') });
+    row(G1.g, { icon: 'cal', color: '#ff9f0a', label: '4. Calendar events', right: s.calPerm ? '<span class="check">Done</span>' : '', chev: !s.calPerm, onClick: () => nat('requestPerm', 'calendar') });
+    row(G1.g, { icon: 'lock', color: '#1c1c1e', label: '5. Lumen lock screen (optional)', right: s.lockLook ? '<span class="check">Done</span>' : '', chev: !s.lockLook, onClick: () => { const r = nat('setLockLook', true); if (r === 'overlay') toast('Turn on "Display over other apps", then tap this again'); setTimeout(() => { loadStatus(); sh.refresh(); }, 400); } });
+    bd.appendChild(G1.wrap);
+    const tips = grp('How It Works', null);
+    tips.g.classList.add('noi');
+    [['Swipe down on the home screen', 'Search'], ['Swipe down from top right', 'Control Center'], ['Swipe down from top left', 'Notifications'], ['Swipe left past the last page', 'App Library'], ['Touch and hold an app', 'Menu and Edit mode']].forEach(([a, b]) => row(tips.g, { label: a, right: esc(b) }));
+    bd.appendChild(tips.wrap);
+    const go = el('button', 'bigbtn', 'Get Started');
+    go.onclick = () => { LS.set('welcomed', true); close(); refreshWeather(true); S.events = null; refreshWidgets(); };
+    bd.appendChild(go);
+  }, { onClose: () => LS.set('welcomed', true) });
+  S.settingsRefresh = () => { loadStatus(); sh.refresh(); };
+}
+
+// ---------------------------------------------------------------- events from Android
+window.onNative = (type, data) => {
+  switch (type) {
+    case 'home':
+      if (S.mode === 'lock') return;
+      if (S.layers.length) { closeAll(); return; }
+      if (S.edit) { exitEdit(); return; }
+      if (S.cur !== 1) goPage(1);
+      break;
+    case 'back':
+      if (closeTop()) return;
+      if (S.edit) { exitEdit(); return; }
+      if (S.cur !== 1) goPage(1);
+      break;
+    case 'resume':
+      loadStatus();
+      loadNotifs();
+      loadMedia();
+      S.events = null;
+      if (S.mode === 'lock') { resetLock(); return; }
+      if (S.launched) { S.launched = false; playReturn(); }
+      refreshWidgets();
+      refreshWeather();
+      if (S.settingsRefresh) S.settingsRefresh();
+      break;
+    case 'pause':
+      if (S.spot) closeSpot(true);
+      break;
+    case 'apps':
+      loadApps(); syncLayout(); render();
+      break;
+    case 'status':
+      loadStatus();
+      if (S.mode === 'home') refreshBatteryBits();
+      break;
+    case 'notifs': clearTimeout(S.nT); S.nT = setTimeout(loadNotifs, 120); break;
+    case 'media': clearTimeout(S.mT); S.mT = setTimeout(loadMedia, 150); break;
+    case 'perm':
+      loadStatus(); S.events = null; refreshWidgets(); refreshWeather(true);
+      if (S.settingsRefresh) S.settingsRefresh();
+      break;
+    case 'insets':
+      if (data && typeof data === 'object') {
+        const changed = data.top !== S.insets.top || data.bottom !== S.insets.bottom;
+        S.insets = data;
+        document.documentElement.style.setProperty('--kb', (data.kb || 0) + 'px');
+        if (changed) { if (S.mode === 'home' && S.layout) render(); else computeGeo(); }
+      }
+      break;
+    case 'lock': resetLock(); break;
+    case 'relock': {
+      const i = $('#lock .nc-in');
+      if (i) { i.style.transform = 'none'; i.style.opacity = '1'; }
+      wall.style.transform = '';
+      break;
+    }
+    case 'toast': toast(data); break;
+  }
+};
+function refreshBatteryBits() {
+  $$('.wdg[data-wk="battery"]').forEach(w => { const d = widgetHTML('battery', w.dataset.ws); w.innerHTML = d.html; });
+}
+
+// ---------------------------------------------------------------- start
+function minuteTick() {
+  renderStatus();
+  tickLockClock();
+  if (S.mode === 'home') {
+    // live calendar & clock icons
+    for (const e of S.els.values()) {
+      const it = e._it;
+      if (it && it.t === 'a') {
+        const a = S.byId[it.id];
+        if (a && (a.pkg === S.defaults.clock || a.pkg === S.defaults.calendar)) { e.dataset.sig = ''; getEl(it); }
+      }
+    }
+    refreshWidgets();
+  }
+}
+function init() {
+  const ins = natJ('insets');
+  if (ins) S.insets = ins;
+  if (S.mode === 'lock') document.body.classList.add('lockmode');
+  loadStatus();
+  computeGeo();
+  applyWallpaper();
+  if (S.mode === 'lock') {
+    loadNotifs(); loadMedia(); nextEvents();
+    renderLock();
+  } else {
+    loadApps();
+    syncLayout();
+    render();
+    loadNotifs();
+    loadMedia();
+    refreshWeather();
+    if (!LS.get('welcomed', false)) setTimeout(openWelcome, 700);
+  }
+  const now = new Date();
+  setTimeout(() => { minuteTick(); setInterval(minuteTick, 60000); }, (60 - now.getSeconds()) * 1000 + 50);
+  setInterval(() => { if (!document.hidden) { loadStatus(); if (S.mode === 'home') refreshBatteryBits(); } }, 20000);
+  window.addEventListener('resize', () => { if (S.mode === 'home') render(); else computeGeo(); });
+  document.addEventListener('contextmenu', e => e.preventDefault());
+}
+if (document.fonts && document.fonts.load) {
+  Promise.race([document.fonts.load('600 16px Inter'), new Promise(r => setTimeout(r, 400))]).then(init, init);
+} else init();
